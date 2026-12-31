@@ -1,6 +1,7 @@
 package com.cadenza.recorder
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,8 @@ import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
+import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.Gravity
 import android.widget.Button
@@ -26,13 +29,18 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var statusLabel: TextView
     private lateinit var recordButton: Button
     private lateinit var permissionButton: Button
+    private lateinit var accessibilityButton: Button
     private lateinit var listContainer: LinearLayout
     private var mediaPlayer: MediaPlayer? = null
+    private var playingFilePath: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -72,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.SERIF
         }
         val subtitle = TextView(this).apply {
-            text = "Private native call recorder with automatic incoming-call prompts."
+            text = "Private native call recorder with automatic capture & deletion."
             setTextColor(Color.parseColor("#8F897E"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(4), 0, dp(20))
@@ -91,23 +99,37 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(12))
         }
 
-        val autoPromptSwitch = SwitchCompat(this).apply {
-            text = "Prompt automatically on incoming calls"
+        val autoRecordSwitch = SwitchCompat(this).apply {
+            text = "Auto-record every call automatically"
             setTextColor(Color.parseColor("#F3EFE7"))
-            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
-            setPadding(0, dp(4), 0, dp(14))
+            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_RECORD, true)
+            setPadding(0, dp(4), 0, dp(8))
             setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
+                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_RECORD, checked).apply()
                 Toast.makeText(
                     this@MainActivity,
-                    if (checked) "Auto call prompts enabled" else "Auto call prompts paused",
+                    if (checked) "Automatic call recording enabled" else "Automatic call recording paused",
                     Toast.LENGTH_SHORT
                 ).show()
             }
         }
 
-        permissionButton = makeSecondaryButton("Grant Phone & Mic Permissions").apply {
+        val autoPromptSwitch = SwitchCompat(this).apply {
+            text = "Show notification prompt if auto-record is off"
+            setTextColor(Color.parseColor("#C6BFB3"))
+            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
+            setPadding(0, dp(4), 0, dp(14))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
+            }
+        }
+
+        permissionButton = makeSecondaryButton("Grant Phone, Mic & Notification Permissions").apply {
             setOnClickListener { requestAllPermissions() }
+        }
+
+        accessibilityButton = makeSecondaryButton("Enable Call Audio Helper (Fixes Call Pickup Stop)").apply {
+            setOnClickListener { openAccessibilityPrompt() }
         }
 
         recordButton = makeGoldButton("Start Manual Recording").apply {
@@ -129,10 +151,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         card.addView(statusLabel)
+        card.addView(autoRecordSwitch)
         card.addView(autoPromptSwitch)
         card.addView(recordButton, marginTop(8))
-        card.addView(testNotifButton, marginTop(10))
+        card.addView(accessibilityButton, marginTop(10))
         card.addView(permissionButton, marginTop(10))
+        card.addView(testNotifButton, marginTop(10))
 
         val listHeader = TextView(this).apply {
             text = "Saved Recordings"
@@ -177,8 +201,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        mediaPlayer?.release()
+        stopPlayback()
         super.onDestroy()
+    }
+
+    private fun openAccessibilityPrompt() {
+        AlertDialog.Builder(this)
+            .setTitle("Enable Cadenza Call Audio Helper")
+            .setMessage("Android stops background recording when a call is answered unless a Call Helper service is enabled. On the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.")
+            .setPositiveButton("Open Settings") { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun toggleRecording() {
@@ -214,22 +249,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatusUi() {
-        val allGranted = hasPermission(Manifest.permission.READ_PHONE_STATE) &&
+        val permsGranted = hasPermission(Manifest.permission.READ_PHONE_STATE) &&
             hasPermission(Manifest.permission.RECORD_AUDIO) &&
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 hasPermission(Manifest.permission.POST_NOTIFICATIONS))
+        val helperEnabled = CadenzaAccessibilityService.isEnabled(this)
 
-        permissionButton.visibility = if (allGranted) Button.GONE else Button.VISIBLE
+        permissionButton.visibility = if (permsGranted) Button.GONE else Button.VISIBLE
+        accessibilityButton.visibility = if (helperEnabled) Button.GONE else Button.VISIBLE
 
-        if (RecordingService.isRecording) {
-            statusLabel.text = "Recording active — saves automatically when the call ends"
-            recordButton.text = "Stop & Save Recording"
-        } else if (allGranted) {
-            statusLabel.text = "Ready — incoming calls will trigger a record prompt"
-            recordButton.text = "Start Manual Recording"
-        } else {
-            statusLabel.text = "Grant phone, microphone & notification permissions to enable prompts"
-            recordButton.text = "Start Manual Recording"
+        when {
+            RecordingService.isRecording -> {
+                statusLabel.text = "Recording active — saves automatically when call ends"
+                recordButton.text = "Stop & Save Recording"
+            }
+            !permsGranted -> {
+                statusLabel.text = "Step 1: Grant Phone, Mic & Notification permissions below"
+                recordButton.text = "Start Manual Recording"
+            }
+            !helperEnabled -> {
+                statusLabel.text = "Step 2: Turn on Call Audio Helper so Android won't stop on call answer"
+                recordButton.text = "Start Manual Recording"
+            }
+            else -> {
+                statusLabel.text = "Ready — calls record automatically and save on hang-up"
+                recordButton.text = "Start Manual Recording"
+            }
         }
     }
 
@@ -254,10 +299,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val dateFormat = SimpleDateFormat("MMM d, hh:mm a", Locale.getDefault())
+
         files.forEach { file ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 background = roundedBox("#141416", "#25221C")
                 val pad = dp(14)
                 setPadding(pad, pad, pad, pad)
@@ -266,36 +312,100 @@ class MainActivity : AppCompatActivity() {
             val nameView = TextView(this).apply {
                 text = file.nameWithoutExtension
                 setTextColor(Color.parseColor("#F3EFE7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
             }
 
-            val playBtn = makeCompactButton("Play").apply {
-                setOnClickListener { playFile(file) }
+            val sizeText = Formatter.formatShortFileSize(this, file.length())
+            val metaView = TextView(this).apply {
+                text = "${dateFormat.format(Date(file.lastModified()))} · $sizeText"
+                setTextColor(Color.parseColor("#8F897E"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(2), 0, dp(10))
+            }
+
+            val actionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.START
+            }
+
+            val isThisPlaying = playingFilePath == file.absolutePath
+            val playBtn = makeCompactButton(if (isThisPlaying) "Stop" else "Play").apply {
+                setOnClickListener {
+                    if (playingFilePath == file.absolutePath) {
+                        stopPlayback()
+                        refreshRecordings()
+                    } else {
+                        playFile(file)
+                    }
+                }
             }
             val shareBtn = makeCompactButton("Share").apply {
                 setOnClickListener { shareFile(file) }
             }
+            val deleteBtn = makeDangerCompactButton("Delete").apply {
+                setOnClickListener { confirmDeleteFile(file) }
+            }
 
-            row.addView(nameView)
-            row.addView(playBtn, marginLeft(8))
-            row.addView(shareBtn, marginLeft(6))
-            listContainer.addView(row, marginTop(8))
+            actionsRow.addView(playBtn)
+            actionsRow.addView(shareBtn, marginLeft(8))
+            actionsRow.addView(deleteBtn, marginLeft(8))
+
+            card.addView(nameView)
+            card.addView(metaView)
+            card.addView(actionsRow)
+            listContainer.addView(card, marginTop(10))
         }
     }
 
     private fun playFile(file: File) {
         try {
-            mediaPlayer?.release()
+            stopPlayback()
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    playingFilePath = null
+                    refreshRecordings()
+                }
                 prepare()
                 start()
             }
-            Toast.makeText(this, "Playing ${file.nameWithoutExtension}", Toast.LENGTH_SHORT).show()
+            playingFilePath = file.absolutePath
+            refreshRecordings()
         } catch (_: Exception) {
+            playingFilePath = null
             Toast.makeText(this, "Unable to play this file", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun stopPlayback() {
+        try {
+            mediaPlayer?.stop()
+        } catch (_: Exception) {
+        }
+        mediaPlayer?.release()
+        mediaPlayer = null
+        playingFilePath = null
+    }
+
+    private fun confirmDeleteFile(file: File) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete recording?")
+            .setMessage("Permanently delete ${file.nameWithoutExtension}?")
+            .setPositiveButton("Delete") { _, _ ->
+                if (playingFilePath == file.absolutePath) {
+                    stopPlayback()
+                }
+                val deleted = file.delete()
+                Toast.makeText(
+                    this,
+                    if (deleted) "Recording deleted" else "Could not delete file",
+                    Toast.LENGTH_SHORT
+                ).show()
+                refreshRecordings()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun shareFile(file: File) {
@@ -336,9 +446,22 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#E4CCA0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = roundedBox("#1E1C18", "#4A402E")
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            minHeight = dp(36)
-            minimumHeight = dp(36)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+        }
+    }
+
+    private fun makeDangerCompactButton(label: String): Button {
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F09A9A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            background = roundedBox("#261517", "#6E2E32")
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            minHeight = dp(38)
+            minimumHeight = dp(38)
         }
     }
 

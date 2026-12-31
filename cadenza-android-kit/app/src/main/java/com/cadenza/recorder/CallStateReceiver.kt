@@ -19,13 +19,13 @@ class CallStateReceiver : BroadcastReceiver() {
         if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val autoRecordEnabled = prefs.getBoolean(KEY_AUTO_RECORD, true)
         val autoPromptEnabled = prefs.getBoolean(KEY_AUTO_PROMPT, true)
-        if (!autoPromptEnabled) return
 
         val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
         when (state) {
             TelephonyManager.EXTRA_STATE_RINGING -> {
-                if (canPostNotification(context)) {
+                if (!autoRecordEnabled && autoPromptEnabled && canPostNotification(context)) {
                     NotificationHelper.showPrompt(
                         context,
                         "Incoming Call",
@@ -33,8 +33,41 @@ class CallStateReceiver : BroadcastReceiver() {
                     )
                 }
             }
+
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                if (!RecordingService.isRecording && canPostNotification(context)) {
+                if (RecordingService.isRecording) {
+                    // User started recording before picking up; re-bind audio after call routing settles
+                    val refreshIntent = Intent(context, RecordingService::class.java).apply {
+                        action = RecordingService.ACTION_REFRESH_ON_ANSWER
+                    }
+                    try {
+                        context.startService(refreshIntent)
+                    } catch (_: Exception) {
+                    }
+                    return
+                }
+
+                if (autoRecordEnabled && hasMicPermission(context)) {
+                    val startIntent = Intent(context, RecordingService::class.java).apply {
+                        action = RecordingService.ACTION_START_DELAYED
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            context.startForegroundService(startIntent)
+                        } else {
+                            context.startService(startIntent)
+                        }
+                    } catch (_: Exception) {
+                        // Android 14+ blocks background FGS mic without Accessibility helper: fall back to notification
+                        if (canPostNotification(context)) {
+                            NotificationHelper.showPrompt(
+                                context,
+                                "Call Connected",
+                                "Tap Start Recording (or enable Call Helper in Cadenza for auto-start)."
+                            )
+                        }
+                    }
+                } else if (autoPromptEnabled && canPostNotification(context)) {
                     NotificationHelper.showPrompt(
                         context,
                         "Call Connected",
@@ -42,16 +75,27 @@ class CallStateReceiver : BroadcastReceiver() {
                     )
                 }
             }
+
             TelephonyManager.EXTRA_STATE_IDLE -> {
                 NotificationHelper.cancelPrompt(context)
-                if (RecordingService.isRecording) {
+                if (RecordingService.isRecording || RecordingService.isPendingStart) {
                     val stopIntent = Intent(context, RecordingService::class.java).apply {
                         action = RecordingService.ACTION_STOP
                     }
-                    context.startService(stopIntent)
+                    try {
+                        context.startService(stopIntent)
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
+    }
+
+    private fun hasMicPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun canPostNotification(context: Context): Boolean {
@@ -68,6 +112,7 @@ class CallStateReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_DISMISS_PROMPT = "com.cadenza.recorder.ACTION_DISMISS_PROMPT"
         const val PREFS_NAME = "cadenza_prefs"
+        const val KEY_AUTO_RECORD = "auto_record_calls"
         const val KEY_AUTO_PROMPT = "auto_prompt_calls"
     }
 }
