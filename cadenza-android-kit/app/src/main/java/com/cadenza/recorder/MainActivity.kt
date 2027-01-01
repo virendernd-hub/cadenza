@@ -7,18 +7,23 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.MediaPlayer
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.text.format.Formatter
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -35,21 +40,60 @@ import java.util.Date
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var statusDot: View
     private lateinit var statusLabel: TextView
+    private lateinit var totalCountText: TextView
+    private lateinit var hdCountText: TextView
     private lateinit var recordButton: Button
     private lateinit var permissionButton: Button
     private lateinit var accessibilityButton: Button
     private lateinit var boostButton: Button
+    private lateinit var playbackBoostButton: Button
     private lateinit var audioModeButton: Button
+    private lateinit var testMicButton: Button
     private lateinit var listContainer: LinearLayout
+
     private var mediaPlayer: MediaPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var playingFilePath: String? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var testStopRunnable: Runnable? = null
+
+    private val AUDIO_EXTENSIONS = setOf("m4a", "mp3", "amr", "wav", "3gp", "aac", "ogg", "opus", "awb")
+
+    private val colBg = "#09090B"
+    private val colCard = "#131316"
+    private val colCardGold = "#18150F"
+    private val colBorder = "#26252B"
+    private val colBorderGold = "#5A4A2E"
+    private val colGold = "#D6B985"
+    private val colGoldSoft = "#E8D3A9"
+    private val colText = "#F5F1E9"
+    private val colMuted = "#969084"
+    private val colDim = "#6E6A62"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         updateStatusUi()
+        runAutoImport(silentIfZero = true)
+    }
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            DialerImportHelper.saveFolderTreeUri(this, uri)
+            Toast.makeText(this, "Dialer folder linked — syncing clear calls!", Toast.LENGTH_SHORT).show()
+            runAutoImport(silentIfZero = false)
+        }
     }
 
     private val stateReceiver = object : BroadcastReceiver() {
@@ -62,115 +106,196 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NotificationHelper.ensureChannels(this)
-        window.statusBarColor = Color.parseColor("#0B0B0C")
-        window.navigationBarColor = Color.parseColor("#0B0B0C")
+        window.statusBarColor = Color.parseColor(colBg)
+        window.navigationBarColor = Color.parseColor(colBg)
 
         val prefs = getSharedPreferences(CallStateReceiver.PREFS_NAME, Context.MODE_PRIVATE)
 
         val root = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0B0C"))
+            setBackgroundColor(Color.parseColor(colBg))
+            isVerticalScrollBarEnabled = false
         }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(20)
-            setPadding(pad, dp(28), pad, dp(32))
+            val padH = dp(20)
+            setPadding(padH, dp(32), padH, dp(40))
         }
 
-        val title = TextView(this).apply {
-            text = "Cadenza"
-            setTextColor(Color.parseColor("#F3EFE7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
-            typeface = Typeface.SERIF
+        // --- Luxury Header ---
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val subtitle = TextView(this).apply {
-            text = "v2.0 · Clear Two-Way Call Recorder with real-time voice boost."
-            setTextColor(Color.parseColor("#8F897E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, dp(4), 0, dp(20))
-        }
-
-        val card = LinearLayout(this).apply {
+        val brandCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBox("#141416", "#2E2920")
-            val pad = dp(18)
-            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val brandTitle = TextView(this).apply {
+            text = "Cadenza"
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
+            typeface = Typeface.SERIF
+            letterSpacing = -0.02f
+        }
+        val brandSub = TextView(this).apply {
+            text = "Private Studio Call Vault"
+            setTextColor(Color.parseColor(colMuted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(0, dp(2), 0, 0)
+        }
+        brandCol.addView(brandTitle)
+        brandCol.addView(brandSub)
 
+        val versionLabel = TextView(this).apply {
+            text = "v2.1 Free"
+            setTextColor(Color.parseColor(colGold))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            background = roundedBox("#171510", colBorderGold, 10)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+        }
+        headerRow.addView(brandCol)
+        headerRow.addView(versionLabel)
+
+        // Subtle live status strip
+        val statusStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, dp(16))
+        }
+        statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                rightMargin = dp(9)
+            }
+            background = ovalDrawable("#4ADE80")
+        }
         statusLabel = TextView(this).apply {
-            setTextColor(Color.parseColor("#D6B985"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, 0, 0, dp(12))
+            setTextColor(Color.parseColor(colGoldSoft))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+        }
+        statusStrip.addView(statusDot)
+        statusStrip.addView(statusLabel)
+
+        // --- Compact Stats Row ---
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val totalStat = createStatCard("Saved Calls", "0") { totalCountText = it }
+        val hdStat = createStatCard("HD Earpiece", "0") { hdCountText = it }
+        statsRow.addView(totalStat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(8)
+        })
+        statsRow.addView(hdStat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(8)
+        })
+
+        // --- Primary Card: Crystal-Clear Earpiece Calls (100% Free Built-In Dialer Import) ---
+        val hdCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(colCardGold, colBorderGold, 20)
+            val p = dp(18)
+            setPadding(p, p, p, p)
+        }
+        val hdEyebrow = TextView(this).apply {
+            text = "CRYSTAL-CLEAR EARPIECE · 100% FREE"
+            setTextColor(Color.parseColor(colGold))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            letterSpacing = 0.08f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val hdHeading = TextView(this).apply {
+            text = "Auto-Import Dialer HD Calls"
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.SERIF
+            setPadding(0, dp(4), 0, dp(6))
+        }
+        val hdBody = TextView(this).apply {
+            text = "Enable built-in Call Recording in your Phone app (captures both voices digitally on normal earpiece). Link that folder once below and every clear call appears here automatically."
+            setTextColor(Color.parseColor(colMuted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            setPadding(0, 0, 0, dp(14))
+        }
+        val linkFolderBtn = makeGoldButton("Link Call Recording Folder").apply {
+            setOnClickListener { openFolderPicker() }
+        }
+        val syncNowBtn = makeGhostButton("Sync Clear Calls Now").apply {
+            setOnClickListener { runAutoImport(silentIfZero = false) }
+        }
+        hdCard.addView(hdEyebrow)
+        hdCard.addView(hdHeading)
+        hdCard.addView(hdBody)
+        hdCard.addView(linkFolderBtn)
+        hdCard.addView(syncNowBtn, marginTop(8))
+
+        // --- Secondary Card: Studio VoiceBoost Recorder ---
+        val recorderCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(colCard, colBorder, 20)
+            val p = dp(18)
+            setPadding(p, p, p, p)
+        }
+        val recEyebrow = TextView(this).apply {
+            text = "BUILT-IN RECORDER · VOICEBOOST DSP"
+            setTextColor(Color.parseColor(colDim))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            letterSpacing = 0.08f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val recHeading = TextView(this).apply {
+            text = "Auto Record Controls"
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.SERIF
+            setPadding(0, dp(4), 0, dp(12))
         }
 
-        val autoRecordSwitch = SwitchCompat(this).apply {
-            text = "Auto-record every call automatically"
-            setTextColor(Color.parseColor("#F3EFE7"))
-            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_RECORD, true)
-            setPadding(0, dp(4), 0, dp(8))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_RECORD, checked).apply()
-                Toast.makeText(
-                    this@MainActivity,
-                    if (checked) "Automatic call recording enabled" else "Automatic call recording paused",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+        val autoRecordSwitch = makeStyledSwitch(
+            "Auto-record every call",
+            prefs.getBoolean(CallStateReceiver.KEY_AUTO_RECORD, true)
+        ) { checked ->
+            prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_RECORD, checked).apply()
         }
 
-        val autoSpeakerSwitch = SwitchCompat(this).apply {
-            text = "Auto speakerphone & 100% call volume (clear other voice)"
-            setTextColor(Color.parseColor("#E4CCA0"))
-            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
-            setPadding(0, dp(4), 0, dp(8))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, checked).apply()
-                Toast.makeText(
-                    this@MainActivity,
-                    if (checked) "Speakerphone & max volume boost enabled" else "Auto speakerphone turned off",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+        val autoSpeakerSwitch = makeStyledSwitch(
+            "Auto speakerphone & max volume",
+            prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
+        ) { checked ->
+            prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, checked).apply()
         }
 
-        val autoPromptSwitch = SwitchCompat(this).apply {
-            text = "Show notification prompt if auto-record is off"
-            setTextColor(Color.parseColor("#C6BFB3"))
-            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
-            setPadding(0, dp(4), 0, dp(10))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
-            }
+        val autoPromptSwitch = makeStyledSwitch(
+            "Call notification prompt fallback",
+            prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
+        ) { checked ->
+            prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
         }
 
-        boostButton = makeSecondaryButton(boostButtonText(prefs)).apply {
+        val divider1 = makeHairline()
+
+        boostButton = makeSettingRowButton(boostButtonText(prefs)).apply {
             setOnClickListener { cycleBoostLevel(prefs) }
         }
-
-        audioModeButton = makeSecondaryButton(audioModeButtonText(prefs)).apply {
+        playbackBoostButton = makeSettingRowButton(playbackBoostText(prefs)).apply {
+            setOnClickListener { cyclePlaybackBoost(prefs) }
+        }
+        audioModeButton = makeSettingRowButton(audioModeButtonText(prefs)).apply {
             setOnClickListener { cycleAudioMode(prefs) }
-        }
-
-        val twoWayNote = TextView(this).apply {
-            text = "v2.0 automatically disables echo cancellation and boosts quiet remote voices up to +26 dB while keeping your normal voice clean. Keep Auto Speakerphone ON, or try Direct Line (VOICE_CALL) if your phone supports it."
-            setTextColor(Color.parseColor("#8F897E"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(0, dp(8), 0, dp(6))
-        }
-
-        permissionButton = makeSecondaryButton("Grant Phone, Mic & Notification Permissions").apply {
-            setOnClickListener { requestAllPermissions() }
-        }
-
-        accessibilityButton = makeSecondaryButton("Enable Call Audio Helper (Fixes Call Pickup Stop)").apply {
-            setOnClickListener { openAccessibilityPrompt() }
         }
 
         recordButton = makeGoldButton("Start Manual Recording").apply {
             setOnClickListener { toggleRecording() }
         }
 
-        val testNotifButton = makeSecondaryButton("Test Incoming Call Notification").apply {
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        testMicButton = makeGhostButton("5s Boost Test").apply {
+            setOnClickListener { runFiveSecondMicTest() }
+        }
+        val testNotifButton = makeGhostButton("Test Prompt").apply {
             setOnClickListener {
                 if (hasPermission(Manifest.permission.POST_NOTIFICATIONS) || Build.VERSION.SDK_INT < 33) {
                     NotificationHelper.showPrompt(
@@ -183,35 +308,65 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        quickRow.addView(testMicButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rightMargin = dp(5)
+        })
+        quickRow.addView(testNotifButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(5)
+        })
 
-        card.addView(statusLabel)
-        card.addView(autoRecordSwitch)
-        card.addView(autoSpeakerSwitch)
-        card.addView(autoPromptSwitch)
-        card.addView(boostButton, marginTop(4))
-        card.addView(audioModeButton, marginTop(8))
-        card.addView(twoWayNote)
-        card.addView(recordButton, marginTop(8))
-        card.addView(accessibilityButton, marginTop(10))
-        card.addView(permissionButton, marginTop(10))
-        card.addView(testNotifButton, marginTop(10))
+        permissionButton = makeOutlineGoldButton("Grant Phone, Mic & Audio Permissions").apply {
+            setOnClickListener { requestAllPermissions() }
+        }
+        accessibilityButton = makeOutlineGoldButton("Turn On Call Audio Helper").apply {
+            setOnClickListener { openAccessibilityPrompt() }
+        }
 
+        recorderCard.addView(recEyebrow)
+        recorderCard.addView(recHeading)
+        recorderCard.addView(autoRecordSwitch)
+        recorderCard.addView(autoSpeakerSwitch)
+        recorderCard.addView(autoPromptSwitch)
+        recorderCard.addView(divider1, marginTop(8))
+        recorderCard.addView(boostButton, marginTop(10))
+        recorderCard.addView(playbackBoostButton, marginTop(8))
+        recorderCard.addView(audioModeButton, marginTop(8))
+        recorderCard.addView(recordButton, marginTop(14))
+        recorderCard.addView(quickRow, marginTop(8))
+        recorderCard.addView(accessibilityButton, marginTop(8))
+        recorderCard.addView(permissionButton, marginTop(8))
+
+        // --- Archive Section ---
+        val listHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setPadding(0, dp(28), 0, dp(12))
+        }
         val listHeader = TextView(this).apply {
             text = "Saved Recordings"
-            setTextColor(Color.parseColor("#F3EFE7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
             typeface = Typeface.SERIF
-            setPadding(0, dp(26), 0, dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val refreshHint = TextView(this).apply {
+            text = "Private · On Device"
+            setTextColor(Color.parseColor(colDim))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }
+        listHeaderRow.addView(listHeader)
+        listHeaderRow.addView(refreshHint)
 
         listContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        container.addView(title)
-        container.addView(subtitle)
-        container.addView(card)
-        container.addView(listHeader)
+        container.addView(headerRow)
+        container.addView(statusStrip)
+        container.addView(statsRow)
+        container.addView(hdCard, marginTop(14))
+        container.addView(recorderCard, marginTop(14))
+        container.addView(listHeaderRow)
         container.addView(listContainer)
         root.addView(container)
         setContentView(root)
@@ -227,6 +382,7 @@ class MainActivity : AppCompatActivity() {
             registerReceiver(stateReceiver, filter)
         }
         updateStatusUi()
+        runAutoImport(silentIfZero = true)
         refreshRecordings()
     }
 
@@ -239,17 +395,84 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        testStopRunnable?.let { uiHandler.removeCallbacks(it) }
         stopPlayback()
         super.onDestroy()
+    }
+
+    private fun openFolderPicker() {
+        AlertDialog.Builder(this)
+            .setTitle("Link Phone Call Folder")
+            .setMessage("Select where your phone saves built-in call recordings:\n\n• Samsung: Recordings → Call\n• Xiaomi / Redmi / POCO: MIUI → sound_recorder → call_rec\n• Realme / Oppo / OnePlus: Music → Recordings → Call Recordings\n• Vivo / iQOO: Record → Call\n\nOnce linked, Cadenza imports every clear call automatically.")
+            .setPositiveButton("Choose Folder") { _, _ ->
+                try {
+                    folderPickerLauncher.launch(null)
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Could not open folder picker", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runAutoImport(silentIfZero: Boolean) {
+        Thread {
+            val count = DialerImportHelper.importNewRecordings(this)
+            uiHandler.post {
+                if (count > 0) {
+                    Toast.makeText(this, "Imported $count clear call recording(s)", Toast.LENGTH_SHORT).show()
+                    refreshRecordings()
+                } else if (!silentIfZero) {
+                    Toast.makeText(
+                        this,
+                        "No new dialer recordings found. Enable Call Record in your Phone app or link its folder.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun runFiveSecondMicTest() {
+        if (!hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            requestAllPermissions()
+            return
+        }
+        if (RecordingService.isRecording) {
+            Toast.makeText(this, "Stop current recording first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, "Speak softly for 5 seconds to test VoiceBoost…", Toast.LENGTH_LONG).show()
+        val startIntent = Intent(this, RecordingService::class.java).apply {
+            action = RecordingService.ACTION_START
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(startIntent)
+        } else {
+            startService(startIntent)
+        }
+        testMicButton.isEnabled = false
+        testMicButton.text = "Testing (5s)…"
+        val stopRun = Runnable {
+            val stopIntent = Intent(this, RecordingService::class.java).apply {
+                action = RecordingService.ACTION_STOP
+            }
+            startService(stopIntent)
+            testMicButton.isEnabled = true
+            testMicButton.text = "5s Boost Test"
+            Toast.makeText(this, "Saved below — tap Play to hear the boost!", Toast.LENGTH_SHORT).show()
+        }
+        testStopRunnable = stopRun
+        uiHandler.postDelayed(stopRun, 5000L)
     }
 
     private fun boostButtonText(prefs: android.content.SharedPreferences): String {
         val label = when (prefs.getString(CallStateReceiver.KEY_BOOST_LEVEL, CallStateReceiver.BOOST_MAX)) {
             CallStateReceiver.BOOST_NORMAL -> "Normal (+12 dB)"
             CallStateReceiver.BOOST_HIGH -> "High (+20 dB)"
-            else -> "MAX (+26 dB · Best for Other Voice)"
+            else -> "MAX (+26 dB)"
         }
-        return "Other Voice Boost: $label"
+        return "VoiceBoost Gain:  $label"
     }
 
     private fun cycleBoostLevel(prefs: android.content.SharedPreferences) {
@@ -265,15 +488,35 @@ class MainActivity : AppCompatActivity() {
         boostButton.text = boostButtonText(prefs)
     }
 
+    private fun playbackBoostText(prefs: android.content.SharedPreferences): String {
+        val db = prefs.getInt(KEY_PLAYBACK_GAIN_MB, 1200) / 100
+        return "Playback Boost:  +${db} dB"
+    }
+
+    private fun cyclePlaybackBoost(prefs: android.content.SharedPreferences) {
+        val options = listOf(1200, 800, 400, 0)
+        val current = prefs.getInt(KEY_PLAYBACK_GAIN_MB, 1200)
+        val next = options[(options.indexOf(current).coerceAtLeast(0) + 1) % options.size]
+        prefs.edit().putInt(KEY_PLAYBACK_GAIN_MB, next).apply()
+        playbackBoostButton.text = playbackBoostText(prefs)
+        loudnessEnhancer?.let {
+            try {
+                it.setTargetGain(next)
+                it.enabled = next > 0
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun audioModeButtonText(prefs: android.content.SharedPreferences): String {
         val label = when (prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)) {
-            CallStateReceiver.MODE_UNPROCESSED -> "Unprocessed (No Echo Cancel)"
-            CallStateReceiver.MODE_VOICE_RECOGNITION -> "Speaker Mode (VOICE_RECOGNITION)"
-            CallStateReceiver.MODE_VOICE_CALL -> "Direct Line (VOICE_CALL)"
-            CallStateReceiver.MODE_MIC -> "Raw Mic (MIC)"
-            else -> "Auto (Best Both-Side)"
+            CallStateReceiver.MODE_UNPROCESSED -> "Unprocessed"
+            CallStateReceiver.MODE_VOICE_RECOGNITION -> "Speaker Mode"
+            CallStateReceiver.MODE_VOICE_CALL -> "Direct Line"
+            CallStateReceiver.MODE_MIC -> "Raw Mic"
+            else -> "Auto (Best)"
         }
-        return "Audio Source: $label"
+        return "Audio Source:  $label"
     }
 
     private fun cycleAudioMode(prefs: android.content.SharedPreferences) {
@@ -293,8 +536,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun openAccessibilityPrompt() {
         AlertDialog.Builder(this)
-            .setTitle("Enable Cadenza Call Audio Helper")
-            .setMessage("Android stops background recording when a call is answered unless Call Audio Helper is enabled.\n\nOn the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.\n\nTip: If Android shows 'Restricted setting', open Phone Settings → Apps → Cadenza → 3 dots (⋮) → Allow restricted settings first.")
+            .setTitle("Enable Call Audio Helper")
+            .setMessage("Android pauses background recording on call pickup unless Call Audio Helper is ON.\n\nOpen 'Downloaded apps' and turn ON 'Cadenza Call Audio Helper'.\n\nTip: If Android says 'Restricted setting', open Phone Settings → Apps → Cadenza → ⋮ → Allow restricted settings first.")
             .setPositiveButton("Open Settings") { _, _ ->
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
@@ -326,6 +569,9 @@ class MainActivity : AppCompatActivity() {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)
+            list.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         permissionLauncher.launch(list.toTypedArray())
     }
@@ -335,33 +581,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatusUi() {
+        val audioReadGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            hasPermission(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
         val permsGranted = hasPermission(Manifest.permission.READ_PHONE_STATE) &&
             hasPermission(Manifest.permission.RECORD_AUDIO) &&
+            audioReadGranted &&
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 hasPermission(Manifest.permission.POST_NOTIFICATIONS))
         val helperEnabled = CadenzaAccessibilityService.isEnabled(this)
 
-        permissionButton.visibility = if (permsGranted) Button.GONE else Button.VISIBLE
-        accessibilityButton.visibility = if (helperEnabled) Button.GONE else Button.VISIBLE
+        permissionButton.visibility = if (permsGranted) View.GONE else View.VISIBLE
+        accessibilityButton.visibility = if (helperEnabled) View.GONE else View.VISIBLE
 
         when {
             RecordingService.isRecording -> {
-                val src = if (RecordingService.lastUsedSource.isNotEmpty()) {
-                    " (${RecordingService.lastUsedSource})"
-                } else ""
-                statusLabel.text = "Recording active$src — saves on hang-up"
+                statusDot.background = ovalDrawable("#EF4444")
+                val src = if (RecordingService.lastUsedSource.isNotEmpty()) " · ${RecordingService.lastUsedSource}" else ""
+                statusLabel.text = "Recording active$src"
                 recordButton.text = "Stop & Save Recording"
             }
             !permsGranted -> {
-                statusLabel.text = "Step 1: Grant Phone, Mic & Notification permissions below"
+                statusDot.background = ovalDrawable(colGold)
+                statusLabel.text = "Action needed: grant permissions below"
                 recordButton.text = "Start Manual Recording"
             }
             !helperEnabled -> {
-                statusLabel.text = "Step 2: Turn on Call Audio Helper so Android won't stop on answer"
+                statusDot.background = ovalDrawable(colGold)
+                statusLabel.text = "Optional: turn on Call Audio Helper for auto-start"
                 recordButton.text = "Start Manual Recording"
             }
             else -> {
-                statusLabel.text = "Ready — Clear Voice Boost active for both callers"
+                statusDot.background = ovalDrawable("#4ADE80")
+                statusLabel.text = "Protected & ready · Free forever"
                 recordButton.text = "Start Manual Recording"
             }
         }
@@ -369,59 +623,100 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshRecordings() {
         listContainer.removeAllViews()
-        val dir = File(
-            getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir,
-            "CadenzaRecordings"
-        )
-        val files = dir.listFiles { f -> f.extension.equals("m4a", ignoreCase = true) }
+        val dir = DialerImportHelper.getRecordingsDir(this)
+        val files = dir.listFiles { f -> f.extension.lowercase() in AUDIO_EXTENSIONS }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
+        val hdCount = files.count { it.name.startsWith("dialer_", ignoreCase = true) }
+        totalCountText.text = files.size.toString()
+        hdCountText.text = hdCount.toString()
+
         if (files.isEmpty()) {
-            val empty = TextView(this).apply {
-                text = "No call recordings saved yet."
-                setTextColor(Color.parseColor("#8F897E"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(0, dp(8), 0, dp(8))
+            val emptyBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundedBox(colCard, colBorder, 18)
+                setPadding(dp(20), dp(28), dp(20), dp(28))
             }
-            listContainer.addView(empty)
+            val emptyTitle = TextView(this).apply {
+                text = "Your vault is empty"
+                setTextColor(Color.parseColor(colText))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.SERIF
+            }
+            val emptyHint = TextView(this).apply {
+                text = "Link your phone’s Call Recording folder above or tap Start Manual Recording."
+                setTextColor(Color.parseColor(colMuted))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            }
+            emptyBox.addView(emptyTitle)
+            emptyBox.addView(emptyHint)
+            listContainer.addView(emptyBox)
             return
         }
 
-        val dateFormat = SimpleDateFormat("MMM d, hh:mm a", Locale.getDefault())
+        val dateFormat = SimpleDateFormat("MMM d · hh:mm a", Locale.getDefault())
 
         files.forEach { file ->
+            val isDialerHd = file.name.startsWith("dialer_", ignoreCase = true)
+            val isThisPlaying = playingFilePath == file.absolutePath
+
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = roundedBox("#141416", "#25221C")
-                val pad = dp(14)
+                background = roundedBox(
+                    if (isThisPlaying) "#1B1710" else colCard,
+                    if (isThisPlaying || isDialerHd) colBorderGold else colBorder,
+                    18
+                )
+                val pad = dp(16)
                 setPadding(pad, pad, pad, pad)
             }
 
-            val nameView = TextView(this).apply {
-                text = file.nameWithoutExtension
-                setTextColor(Color.parseColor("#F3EFE7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = Typeface.DEFAULT_BOLD
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
+            val nameView = TextView(this).apply {
+                text = if (isDialerHd) {
+                    file.nameWithoutExtension.removePrefix("dialer_")
+                } else {
+                    file.nameWithoutExtension
+                }
+                setTextColor(Color.parseColor(colText))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tagView = TextView(this).apply {
+                text = if (isDialerHd) "HD" else "Boost"
+                setTextColor(Color.parseColor(if (isDialerHd) colGold else colMuted))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            topRow.addView(nameView)
+            topRow.addView(tagView, marginLeft(8))
 
             val sizeText = Formatter.formatShortFileSize(this, file.length())
             val metaView = TextView(this).apply {
-                text = "${dateFormat.format(Date(file.lastModified()))} · $sizeText"
-                setTextColor(Color.parseColor("#8F897E"))
+                text = "${dateFormat.format(Date(file.lastModified()))}  ·  $sizeText"
+                setTextColor(Color.parseColor(colMuted))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, dp(2), 0, dp(10))
+                setPadding(0, dp(4), 0, dp(12))
             }
 
             val actionsRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.START
+                gravity = Gravity.CENTER_VERTICAL
             }
 
-            val isThisPlaying = playingFilePath == file.absolutePath
-            val playBtn = makeCompactButton(if (isThisPlaying) "Stop" else "Play").apply {
+            val playBtn = makeCompactAction(if (isThisPlaying) "Stop" else "Play", primary = true).apply {
                 setOnClickListener {
-                    if (playingFilePath == file.absolutePath) {
+                    if (isThisPlaying) {
                         stopPlayback()
                         refreshRecordings()
                     } else {
@@ -429,10 +724,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            val shareBtn = makeCompactButton("Share").apply {
+            val shareBtn = makeCompactAction("Share", primary = false).apply {
                 setOnClickListener { shareFile(file) }
             }
-            val deleteBtn = makeDangerCompactButton("Delete").apply {
+            val deleteBtn = makeCompactDanger("Delete").apply {
                 setOnClickListener { confirmDeleteFile(file) }
             }
 
@@ -440,7 +735,7 @@ class MainActivity : AppCompatActivity() {
             actionsRow.addView(shareBtn, marginLeft(8))
             actionsRow.addView(deleteBtn, marginLeft(8))
 
-            card.addView(nameView)
+            card.addView(topRow)
             card.addView(metaView)
             card.addView(actionsRow)
             listContainer.addView(card, marginTop(10))
@@ -450,6 +745,9 @@ class MainActivity : AppCompatActivity() {
     private fun playFile(file: File) {
         try {
             stopPlayback()
+            val prefs = getSharedPreferences(CallStateReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            val gainMb = prefs.getInt(KEY_PLAYBACK_GAIN_MB, 1200)
+
             val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
@@ -458,11 +756,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 prepare()
             }
-            // Add +8 dB clarity boost during in-app playback
             try {
-                loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId).apply {
-                    setTargetGain(800)
-                    enabled = true
+                if (gainMb > 0) {
+                    loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId).apply {
+                        setTargetGain(gainMb)
+                        enabled = true
+                    }
                 }
             } catch (_: Exception) {
             }
@@ -497,7 +796,7 @@ class MainActivity : AppCompatActivity() {
     private fun confirmDeleteFile(file: File) {
         AlertDialog.Builder(this)
             .setTitle("Delete recording?")
-            .setMessage("Permanently delete ${file.nameWithoutExtension}?")
+            .setMessage("Permanently remove ${file.nameWithoutExtension}?")
             .setPositiveButton("Delete") { _, _ ->
                 if (playingFilePath == file.absolutePath) {
                     stopPlayback()
@@ -505,7 +804,7 @@ class MainActivity : AppCompatActivity() {
                 val deleted = file.delete()
                 Toast.makeText(
                     this,
-                    if (deleted) "Recording deleted" else "Could not delete file",
+                    if (deleted) "Deleted" else "Could not delete file",
                     Toast.LENGTH_SHORT
                 ).show()
                 refreshRecordings()
@@ -516,66 +815,169 @@ class MainActivity : AppCompatActivity() {
 
     private fun shareFile(file: File) {
         val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+        val mime = when (file.extension.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "ogg", "opus" -> "audio/ogg"
+            "amr" -> "audio/amr"
+            "3gp" -> "audio/3gpp"
+            else -> "audio/mp4"
+        }
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/mp4"
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(shareIntent, "Share recording"))
     }
 
+    // --- UI Builders ---
+
+    private fun createStatCard(label: String, value: String, bind: (TextView) -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBox(colCard, colBorder, 16)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            val valueView = TextView(this@MainActivity).apply {
+                text = value
+                setTextColor(Color.parseColor(colText))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                typeface = Typeface.SERIF
+            }
+            val labelView = TextView(this@MainActivity).apply {
+                text = label
+                setTextColor(Color.parseColor(colMuted))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(0, dp(2), 0, 0)
+            }
+            bind(valueView)
+            addView(valueView)
+            addView(labelView)
+        }
+    }
+
+    private fun makeStyledSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit): SwitchCompat {
+        return SwitchCompat(this).apply {
+            text = label
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            isChecked = checked
+            setPadding(0, dp(8), 0, dp(8))
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.parseColor(colGold), Color.parseColor("#8A857C"))
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.parseColor("#57482D"), Color.parseColor("#2A2A2F"))
+            )
+            setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
+        }
+    }
+
     private fun makeGoldButton(label: String): Button {
+        val bg = roundedBox(colGold, colGold, 14)
         return Button(this).apply {
             text = label
             isAllCaps = false
             setTextColor(Color.parseColor("#0B0B0C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
-            background = roundedBox("#D6B985", "#D6B985")
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33000000")), bg, null)
             minimumHeight = dp(48)
+            minHeight = dp(48)
         }
     }
 
-    private fun makeSecondaryButton(label: String): Button {
+    private fun makeGhostButton(label: String): Button {
+        val bg = roundedBox("#1B1B1F", "#313038", 14)
         return Button(this).apply {
             text = label
             isAllCaps = false
-            setTextColor(Color.parseColor("#E4CCA0"))
-            background = roundedBox("#1C1A16", "#4A402E")
+            setTextColor(Color.parseColor(colText))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22FFFFFF")), bg, null)
             minimumHeight = dp(44)
+            minHeight = dp(44)
         }
     }
 
-    private fun makeCompactButton(label: String): Button {
+    private fun makeOutlineGoldButton(label: String): Button {
+        val bg = roundedBox("#171510", colBorderGold, 14)
         return Button(this).apply {
             text = label
             isAllCaps = false
-            setTextColor(Color.parseColor("#E4CCA0"))
+            setTextColor(Color.parseColor(colGoldSoft))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22D6B985")), bg, null)
+            minimumHeight = dp(44)
+            minHeight = dp(44)
+        }
+    }
+
+    private fun makeSettingRowButton(label: String): Button {
+        val bg = roundedBox("#0E0E11", "#28272D", 12)
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setTextColor(Color.parseColor(colGoldSoft))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22D6B985")), bg, null)
+            minimumHeight = dp(44)
+            minHeight = dp(44)
+        }
+    }
+
+    private fun makeCompactAction(label: String, primary: Boolean): Button {
+        val bg = if (primary) roundedBox(colGold, colGold, 10) else roundedBox("#1C1C21", "#33323B", 10)
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor(if (primary) "#0B0B0C" else colText))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            background = roundedBox("#1E1C18", "#4A402E")
+            typeface = if (primary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22000000")), bg, null)
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            minHeight = dp(38)
+            minimumHeight = dp(38)
+        }
+    }
+
+    private fun makeCompactDanger(label: String): Button {
+        val bg = roundedBox("#221416", "#5E2B2F", 10)
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F1A0A0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22EF4444")), bg, null)
             setPadding(dp(14), dp(6), dp(14), dp(6))
             minHeight = dp(38)
             minimumHeight = dp(38)
         }
     }
 
-    private fun makeDangerCompactButton(label: String): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(Color.parseColor("#F09A9A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            background = roundedBox("#261517", "#6E2E32")
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+    private fun makeHairline(): View {
+        return View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(Color.parseColor("#232227"))
         }
     }
 
-    private fun roundedBox(fillHex: String, strokeHex: String): GradientDrawable {
+    private fun ovalDrawable(fillHex: String): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(fillHex))
+        }
+    }
+
+    private fun roundedBox(fillHex: String, strokeHex: String, radiusDp: Int): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(fillHex))
             setStroke(dp(1), Color.parseColor(strokeHex))
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = dp(radiusDp).toFloat()
         }
     }
 
@@ -599,5 +1001,9 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { leftMargin = dp(dpValue) }
+    }
+
+    companion object {
+        private const val KEY_PLAYBACK_GAIN_MB = "playback_loudness_gain_mb"
     }
 }

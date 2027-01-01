@@ -1,25 +1,25 @@
-# Cadenza Call Recorder — Android Kit v2.0 (Clear Two-Way Voice)
+# Cadenza Call Recorder — Android Kit v2.1 (100% Free Final Edition)
 
-Complete, clean native Kotlin Android project with automatic call recording and real-time voice boost so the **other person's voice comes through clear and loud** even when you speak in a normal voice.
+Zero API keys. Zero monthly fees. Works permanently on your Android phone.
 
-## What's New in v2.0
-- **Real-Time VoiceBoost Engine (`VoiceBoostRecorder.kt`)**:
-  - Explicitly turns **OFF** Android's built-in `AcousticEchoCanceler` and `NoiseSuppressor` (which erase the other caller's voice from the speaker).
-  - Applies a **110 Hz high-pass filter**, **speech clarity presence boost**, and **adaptive two-way AGC (up to +26 dB boost)** — lifts quiet remote voices loudly while ducking your close microphone voice so nothing distorts.
-  - Soft `tanh` peak limiter prevents clipping.
-- **Persistent 100% Volume Speakerphone**: Sets call speaker volume to max and re-asserts speakerphone at 900 ms and 2000 ms after call answer (skipped when Bluetooth headset is active).
-- **Other Voice Boost Selector**: `MAX (+26 dB)`, `HIGH (+20 dB)`, or `NORMAL (+12 dB)`.
-- **Audio Source Selector**: `Auto`, `Unprocessed`, `Speaker Mode (VOICE_RECOGNITION)`, `Direct Line (VOICE_CALL)`, or `Raw Mic`.
-- **Playback Loudness Enhancer**: +8 dB clarity lift when playing recordings inside Cadenza.
-- **Auto Call Audio Helper + Permissions + Play / Share / Delete**.
+## How to Get Crystal-Clear Earpiece Voice (100% FREE Forever)
+On Android 10–15, Google restricts third-party apps from reading the digital earpiece line directly. The **only 100% free, permanent way** to hear BOTH callers crystal clear on the normal earpiece (without speakerphone) is to pair Cadenza with your phone’s own **built-in Dialer Call Recording** feature:
 
-## Build Your APK (No Android Studio Needed)
-1. **Delete** the old `cadenza-android-kit` folder in your GitHub repo so there are no leftover old files.
-2. Upload this fresh `cadenza-android-kit` folder.
-3. Make sure your workflow file runs `gradle assembleDebug --no-daemon` inside the folder and uploads `app/build/outputs/apk/debug/app-debug.apk`.
-4. Open the **Actions** tab → run **Build Cadenza Android APK** → download the new APK artifact.
-5. **Important**: Uninstall the old Cadenza app from your phone before installing v2.0 (debug signing keys change per build).
-6. After installing v2.0:
-   - Grant **Phone, Mic & Notification** permissions.
-   - Turn ON **Cadenza Call Audio Helper** (if Android shows *Restricted setting*, go to Phone Settings → Apps → Cadenza → ⋮ → *Allow restricted settings* first).
-   - Keep **Auto speakerphone & 100% call volume** ON and **Other Voice Boost** on **MAX (+26 dB)**.
+1. Open your phone’s **Phone / Dialer** app → **Settings** → **Call Recording** → Turn ON **Record calls automatically** (built into Samsung, Xiaomi/Redmi/POCO, Realme, Oppo, OnePlus, Vivo, and most Google Phone devices in India).
+2. Open **Cadenza v2.1** → tap **Select Phone Call Recording Folder (One-Time)** and choose:
+   - **Samsung**: `Recordings/Call`
+   - **Xiaomi / Redmi / POCO**: `MIUI/sound_recorder/call_rec`
+   - **Realme / Oppo / OnePlus**: `Music/Recordings/Call Recordings`
+   - **Vivo / iQOO**: `Record/Call`
+3. Every time you open Cadenza (or tap **Sync / Import Clear Calls Now**), Cadenza automatically imports those crystal-clear **HD** earpiece recordings into your private Cadenza vault with **+12 dB Playback Loudness Boost**, Play, Share, and Delete!
+
+## Also Included (No Dialer Recorder? Built-in VoiceBoost Engine)
+- **VoiceBoostRecorder (`+26 dB`)**: Disables hardware echo cancellation, boosts quiet remote voices cleanly, locks call volume at **100%**, and keeps speakerphone active after call answer.
+- **5-Sec Mic Boost Test**: Test the audio quality immediately before an important call.
+- **Call Audio Helper + Auto-Record + Auto-Stop on Hang-up**.
+
+## Build Steps
+1. Delete the old `cadenza-android-kit` folder in GitHub.
+2. Upload this clean `cadenza-android-kit` folder.
+3. Run **Actions → Build Cadenza Android APK**.
+4. **Uninstall the old Cadenza app** from your phone first, then install the new `app-debug.apk`.
