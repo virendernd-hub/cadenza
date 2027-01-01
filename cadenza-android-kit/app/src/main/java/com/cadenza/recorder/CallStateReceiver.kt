@@ -114,5 +114,12 @@ class CallStateReceiver : BroadcastReceiver() {
         const val PREFS_NAME = "cadenza_prefs"
         const val KEY_AUTO_RECORD = "auto_record_calls"
         const val KEY_AUTO_PROMPT = "auto_prompt_calls"
+        const val KEY_AUTO_SPEAKER = "auto_speakerphone"
+        const val KEY_AUDIO_MODE = "audio_source_mode"
+
+        const val MODE_AUTO = "auto"
+        const val MODE_VOICE_CALL = "voice_call"
+        const val MODE_VOICE_RECOGNITION = "voice_recognition"
+        const val MODE_MIC = "mic"
     }
 }

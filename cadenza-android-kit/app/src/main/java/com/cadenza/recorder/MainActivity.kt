@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recordButton: Button
     private lateinit var permissionButton: Button
     private lateinit var accessibilityButton: Button
+    private lateinit var audioModeButton: Button
     private lateinit var listContainer: LinearLayout
     private var mediaPlayer: MediaPlayer? = null
     private var playingFilePath: String? = null
@@ -118,10 +119,36 @@ class MainActivity : AppCompatActivity() {
             text = "Show notification prompt if auto-record is off"
             setTextColor(Color.parseColor("#C6BFB3"))
             isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
-            setPadding(0, dp(4), 0, dp(14))
+            setPadding(0, dp(4), 0, dp(8))
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
             }
+        }
+
+        val autoSpeakerSwitch = SwitchCompat(this).apply {
+            text = "Auto speakerphone & volume boost (hears other person)"
+            setTextColor(Color.parseColor("#E4CCA0"))
+            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
+            setPadding(0, dp(4), 0, dp(10))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, checked).apply()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (checked) "Auto speakerphone enabled for clearer both-side audio" else "Auto speakerphone turned off",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        audioModeButton = makeSecondaryButton(audioModeButtonText(prefs)).apply {
+            setOnClickListener { cycleAudioMode(prefs) }
+        }
+
+        val twoWayNote = TextView(this).apply {
+            text = "Other caller not audible? Keep Auto Speakerphone ON, or tap Audio Source above to try Direct Line (VOICE_CALL) on supported phones."
+            setTextColor(Color.parseColor("#8F897E"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(8), 0, dp(6))
         }
 
         permissionButton = makeSecondaryButton("Grant Phone, Mic & Notification Permissions").apply {
@@ -153,6 +180,9 @@ class MainActivity : AppCompatActivity() {
         card.addView(statusLabel)
         card.addView(autoRecordSwitch)
         card.addView(autoPromptSwitch)
+        card.addView(autoSpeakerSwitch)
+        card.addView(audioModeButton, marginTop(4))
+        card.addView(twoWayNote)
         card.addView(recordButton, marginTop(8))
         card.addView(accessibilityButton, marginTop(10))
         card.addView(permissionButton, marginTop(10))
@@ -205,10 +235,34 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun audioModeButtonText(prefs: android.content.SharedPreferences): String {
+        val label = when (prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)) {
+            CallStateReceiver.MODE_VOICE_CALL -> "Direct Line (VOICE_CALL)"
+            CallStateReceiver.MODE_VOICE_RECOGNITION -> "Speaker Mode (VOICE_RECOGNITION)"
+            CallStateReceiver.MODE_MIC -> "Raw Mic (MIC)"
+            else -> "Auto (Best Both-Side)"
+        }
+        return "Audio Source: $label"
+    }
+
+    private fun cycleAudioMode(prefs: android.content.SharedPreferences) {
+        val order = listOf(
+            CallStateReceiver.MODE_AUTO,
+            CallStateReceiver.MODE_VOICE_CALL,
+            CallStateReceiver.MODE_VOICE_RECOGNITION,
+            CallStateReceiver.MODE_MIC
+        )
+        val current = prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)
+            ?: CallStateReceiver.MODE_AUTO
+        val next = order[(order.indexOf(current) + 1) % order.size]
+        prefs.edit().putString(CallStateReceiver.KEY_AUDIO_MODE, next).apply()
+        audioModeButton.text = audioModeButtonText(prefs)
+    }
+
     private fun openAccessibilityPrompt() {
         AlertDialog.Builder(this)
             .setTitle("Enable Cadenza Call Audio Helper")
-            .setMessage("Android stops background recording when a call is answered unless a Call Helper service is enabled. On the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.")
+            .setMessage("Android stops background recording when a call is answered unless a Call Helper service is enabled. On the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.\n\nTip: If Android says 'Restricted setting', go to Phone Settings → Apps → Cadenza → 3 dots (⋮) → Allow restricted settings first.")
             .setPositiveButton("Open Settings") { _, _ ->
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
