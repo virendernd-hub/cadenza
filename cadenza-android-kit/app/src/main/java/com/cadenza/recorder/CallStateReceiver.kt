@@ -36,7 +36,6 @@ class CallStateReceiver : BroadcastReceiver() {
 
             TelephonyManager.EXTRA_STATE_OFFHOOK -> {
                 if (RecordingService.isRecording) {
-                    // User started recording before picking up; re-bind audio after call routing settles
                     val refreshIntent = Intent(context, RecordingService::class.java).apply {
                         action = RecordingService.ACTION_REFRESH_ON_ANSWER
                     }
@@ -58,12 +57,11 @@ class CallStateReceiver : BroadcastReceiver() {
                             context.startService(startIntent)
                         }
                     } catch (_: Exception) {
-                        // Android 14+ blocks background FGS mic without Accessibility helper: fall back to notification
                         if (canPostNotification(context)) {
                             NotificationHelper.showPrompt(
                                 context,
                                 "Call Connected",
-                                "Tap Start Recording (or enable Call Helper in Cadenza for auto-start)."
+                                "Tap Start Recording (or turn on Call Audio Helper in Cadenza)."
                             )
                         }
                     }
@@ -111,15 +109,21 @@ class CallStateReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_DISMISS_PROMPT = "com.cadenza.recorder.ACTION_DISMISS_PROMPT"
-        const val PREFS_NAME = "cadenza_prefs"
+        const val PREFS_NAME = "cadenza_prefs_v2"
         const val KEY_AUTO_RECORD = "auto_record_calls"
         const val KEY_AUTO_PROMPT = "auto_prompt_calls"
         const val KEY_AUTO_SPEAKER = "auto_speakerphone"
         const val KEY_AUDIO_MODE = "audio_source_mode"
+        const val KEY_BOOST_LEVEL = "remote_voice_boost_level"
 
         const val MODE_AUTO = "auto"
-        const val MODE_VOICE_CALL = "voice_call"
+        const val MODE_UNPROCESSED = "unprocessed"
         const val MODE_VOICE_RECOGNITION = "voice_recognition"
+        const val MODE_VOICE_CALL = "voice_call"
         const val MODE_MIC = "mic"
+
+        const val BOOST_MAX = "max"       // Up to 20x (+26 dB) adaptive lift
+        const val BOOST_HIGH = "high"     // Up to 10x (+20 dB) adaptive lift
+        const val BOOST_NORMAL = "normal" // Up to 4x (+12 dB) adaptive lift
     }
 }

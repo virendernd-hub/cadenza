@@ -33,7 +33,7 @@ object NotificationHelper {
                 "Active Call Recording",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Shown while Cadenza is recording audio in the background."
+                description = "Shown while Cadenza is recording with clear two-way voice boost."
             }
 
             manager.createNotificationChannel(promptChannel)
@@ -121,8 +121,8 @@ object NotificationHelper {
 
         return NotificationCompat.Builder(context, CHANNEL_RECORDING)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Cadenza is recording")
-            .setContentText("Audio saves privately on this device.")
+            .setContentTitle("Cadenza is recording (Clear Voice Boost)")
+            .setContentText("Both voices are balanced automatically and saved privately.")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPending)

@@ -9,7 +9,7 @@ import android.view.accessibility.AccessibilityEvent
 
 class CadenzaAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No screen inspection needed; active service keeps call audio capture permitted
+        // Keeps call audio capture permitted when answering calls in the background
     }
 
     override fun onInterrupt() {

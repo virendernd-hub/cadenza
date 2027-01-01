@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -38,9 +39,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recordButton: Button
     private lateinit var permissionButton: Button
     private lateinit var accessibilityButton: Button
+    private lateinit var boostButton: Button
     private lateinit var audioModeButton: Button
     private lateinit var listContainer: LinearLayout
     private var mediaPlayer: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var playingFilePath: String? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -81,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.SERIF
         }
         val subtitle = TextView(this).apply {
-            text = "Private native call recorder with automatic capture & deletion."
+            text = "v2.0 · Clear Two-Way Call Recorder with real-time voice boost."
             setTextColor(Color.parseColor("#8F897E"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(4), 0, dp(20))
@@ -115,29 +118,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val autoSpeakerSwitch = SwitchCompat(this).apply {
+            text = "Auto speakerphone & 100% call volume (clear other voice)"
+            setTextColor(Color.parseColor("#E4CCA0"))
+            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
+            setPadding(0, dp(4), 0, dp(8))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, checked).apply()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (checked) "Speakerphone & max volume boost enabled" else "Auto speakerphone turned off",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         val autoPromptSwitch = SwitchCompat(this).apply {
             text = "Show notification prompt if auto-record is off"
             setTextColor(Color.parseColor("#C6BFB3"))
             isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_PROMPT, true)
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(10))
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_PROMPT, checked).apply()
             }
         }
 
-        val autoSpeakerSwitch = SwitchCompat(this).apply {
-            text = "Auto speakerphone & volume boost (hears other person)"
-            setTextColor(Color.parseColor("#E4CCA0"))
-            isChecked = prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
-            setPadding(0, dp(4), 0, dp(10))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.edit().putBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, checked).apply()
-                Toast.makeText(
-                    this@MainActivity,
-                    if (checked) "Auto speakerphone enabled for clearer both-side audio" else "Auto speakerphone turned off",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+        boostButton = makeSecondaryButton(boostButtonText(prefs)).apply {
+            setOnClickListener { cycleBoostLevel(prefs) }
         }
 
         audioModeButton = makeSecondaryButton(audioModeButtonText(prefs)).apply {
@@ -145,7 +152,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val twoWayNote = TextView(this).apply {
-            text = "Other caller not audible? Keep Auto Speakerphone ON, or tap Audio Source above to try Direct Line (VOICE_CALL) on supported phones."
+            text = "v2.0 automatically disables echo cancellation and boosts quiet remote voices up to +26 dB while keeping your normal voice clean. Keep Auto Speakerphone ON, or try Direct Line (VOICE_CALL) if your phone supports it."
             setTextColor(Color.parseColor("#8F897E"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(8), 0, dp(6))
@@ -179,9 +186,10 @@ class MainActivity : AppCompatActivity() {
 
         card.addView(statusLabel)
         card.addView(autoRecordSwitch)
-        card.addView(autoPromptSwitch)
         card.addView(autoSpeakerSwitch)
-        card.addView(audioModeButton, marginTop(4))
+        card.addView(autoPromptSwitch)
+        card.addView(boostButton, marginTop(4))
+        card.addView(audioModeButton, marginTop(8))
         card.addView(twoWayNote)
         card.addView(recordButton, marginTop(8))
         card.addView(accessibilityButton, marginTop(10))
@@ -235,10 +243,33 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun boostButtonText(prefs: android.content.SharedPreferences): String {
+        val label = when (prefs.getString(CallStateReceiver.KEY_BOOST_LEVEL, CallStateReceiver.BOOST_MAX)) {
+            CallStateReceiver.BOOST_NORMAL -> "Normal (+12 dB)"
+            CallStateReceiver.BOOST_HIGH -> "High (+20 dB)"
+            else -> "MAX (+26 dB · Best for Other Voice)"
+        }
+        return "Other Voice Boost: $label"
+    }
+
+    private fun cycleBoostLevel(prefs: android.content.SharedPreferences) {
+        val order = listOf(
+            CallStateReceiver.BOOST_MAX,
+            CallStateReceiver.BOOST_HIGH,
+            CallStateReceiver.BOOST_NORMAL
+        )
+        val current = prefs.getString(CallStateReceiver.KEY_BOOST_LEVEL, CallStateReceiver.BOOST_MAX)
+            ?: CallStateReceiver.BOOST_MAX
+        val next = order[(order.indexOf(current) + 1) % order.size]
+        prefs.edit().putString(CallStateReceiver.KEY_BOOST_LEVEL, next).apply()
+        boostButton.text = boostButtonText(prefs)
+    }
+
     private fun audioModeButtonText(prefs: android.content.SharedPreferences): String {
         val label = when (prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)) {
-            CallStateReceiver.MODE_VOICE_CALL -> "Direct Line (VOICE_CALL)"
+            CallStateReceiver.MODE_UNPROCESSED -> "Unprocessed (No Echo Cancel)"
             CallStateReceiver.MODE_VOICE_RECOGNITION -> "Speaker Mode (VOICE_RECOGNITION)"
+            CallStateReceiver.MODE_VOICE_CALL -> "Direct Line (VOICE_CALL)"
             CallStateReceiver.MODE_MIC -> "Raw Mic (MIC)"
             else -> "Auto (Best Both-Side)"
         }
@@ -248,8 +279,9 @@ class MainActivity : AppCompatActivity() {
     private fun cycleAudioMode(prefs: android.content.SharedPreferences) {
         val order = listOf(
             CallStateReceiver.MODE_AUTO,
-            CallStateReceiver.MODE_VOICE_CALL,
+            CallStateReceiver.MODE_UNPROCESSED,
             CallStateReceiver.MODE_VOICE_RECOGNITION,
+            CallStateReceiver.MODE_VOICE_CALL,
             CallStateReceiver.MODE_MIC
         )
         val current = prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)
@@ -262,7 +294,7 @@ class MainActivity : AppCompatActivity() {
     private fun openAccessibilityPrompt() {
         AlertDialog.Builder(this)
             .setTitle("Enable Cadenza Call Audio Helper")
-            .setMessage("Android stops background recording when a call is answered unless a Call Helper service is enabled. On the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.\n\nTip: If Android says 'Restricted setting', go to Phone Settings → Apps → Cadenza → 3 dots (⋮) → Allow restricted settings first.")
+            .setMessage("Android stops background recording when a call is answered unless Call Audio Helper is enabled.\n\nOn the next screen, open 'Downloaded apps' (or 'Installed services') and turn ON 'Cadenza Call Audio Helper'.\n\nTip: If Android shows 'Restricted setting', open Phone Settings → Apps → Cadenza → 3 dots (⋮) → Allow restricted settings first.")
             .setPositiveButton("Open Settings") { _, _ ->
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
@@ -314,7 +346,10 @@ class MainActivity : AppCompatActivity() {
 
         when {
             RecordingService.isRecording -> {
-                statusLabel.text = "Recording active — saves automatically when call ends"
+                val src = if (RecordingService.lastUsedSource.isNotEmpty()) {
+                    " (${RecordingService.lastUsedSource})"
+                } else ""
+                statusLabel.text = "Recording active$src — saves on hang-up"
                 recordButton.text = "Stop & Save Recording"
             }
             !permsGranted -> {
@@ -322,11 +357,11 @@ class MainActivity : AppCompatActivity() {
                 recordButton.text = "Start Manual Recording"
             }
             !helperEnabled -> {
-                statusLabel.text = "Step 2: Turn on Call Audio Helper so Android won't stop on call answer"
+                statusLabel.text = "Step 2: Turn on Call Audio Helper so Android won't stop on answer"
                 recordButton.text = "Start Manual Recording"
             }
             else -> {
-                statusLabel.text = "Ready — calls record automatically and save on hang-up"
+                statusLabel.text = "Ready — Clear Voice Boost active for both callers"
                 recordButton.text = "Start Manual Recording"
             }
         }
@@ -415,29 +450,46 @@ class MainActivity : AppCompatActivity() {
     private fun playFile(file: File) {
         try {
             stopPlayback()
-            mediaPlayer = MediaPlayer().apply {
+            val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
                 setOnCompletionListener {
-                    playingFilePath = null
+                    stopPlayback()
                     refreshRecordings()
                 }
                 prepare()
-                start()
             }
+            // Add +8 dB clarity boost during in-app playback
+            try {
+                loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId).apply {
+                    setTargetGain(800)
+                    enabled = true
+                }
+            } catch (_: Exception) {
+            }
+            mp.start()
+            mediaPlayer = mp
             playingFilePath = file.absolutePath
             refreshRecordings()
         } catch (_: Exception) {
-            playingFilePath = null
+            stopPlayback()
             Toast.makeText(this, "Unable to play this file", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun stopPlayback() {
         try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {
+        }
+        loudnessEnhancer = null
+        try {
             mediaPlayer?.stop()
         } catch (_: Exception) {
         }
-        mediaPlayer?.release()
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
         mediaPlayer = null
         playingFilePath = null
     }

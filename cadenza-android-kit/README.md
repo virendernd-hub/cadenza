@@ -1,25 +1,25 @@
-# Cadenza Native Android Call Recorder
+# Cadenza Call Recorder — Android Kit v2.0 (Clear Two-Way Voice)
 
-This native Kotlin Android project gives you **real automatic incoming-call prompts** using Android's `TelephonyManager.ACTION_PHONE_STATE_CHANGED` broadcast receiver and a foreground microphone `RecordingService`.
+Complete, clean native Kotlin Android project with automatic call recording and real-time voice boost so the **other person's voice comes through clear and loud** even when you speak in a normal voice.
 
-## What It Does
-- Automatically shows a heads-up notification (**"Incoming Call — Record this call?"**) with **Start Recording** and **Dismiss** buttons when a phone call rings or connects.
-- Records audio privately to `.m4a` files inside your device (`Music/CadenzaRecordings`).
-- Automatically stops and saves the recording when the call hangs up.
-- Includes a built-in **Test Incoming Call Notification** button, **Play**, and **Share** controls.
+## What's New in v2.0
+- **Real-Time VoiceBoost Engine (`VoiceBoostRecorder.kt`)**:
+  - Explicitly turns **OFF** Android's built-in `AcousticEchoCanceler` and `NoiseSuppressor` (which erase the other caller's voice from the speaker).
+  - Applies a **110 Hz high-pass filter**, **speech clarity presence boost**, and **adaptive two-way AGC (up to +26 dB boost)** — lifts quiet remote voices loudly while ducking your close microphone voice so nothing distorts.
+  - Soft `tanh` peak limiter prevents clipping.
+- **Persistent 100% Volume Speakerphone**: Sets call speaker volume to max and re-asserts speakerphone at 900 ms and 2000 ms after call answer (skipped when Bluetooth headset is active).
+- **Other Voice Boost Selector**: `MAX (+26 dB)`, `HIGH (+20 dB)`, or `NORMAL (+12 dB)`.
+- **Audio Source Selector**: `Auto`, `Unprocessed`, `Speaker Mode (VOICE_RECOGNITION)`, `Direct Line (VOICE_CALL)`, or `Raw Mic`.
+- **Playback Loudness Enhancer**: +8 dB clarity lift when playing recordings inside Cadenza.
+- **Auto Call Audio Helper + Permissions + Play / Share / Delete**.
 
-## Option 1: Build APK in the Cloud (No PC Software Needed)
-1. Create a new repository on GitHub and upload all files inside this folder (including `.github/workflows/build-apk.yml`).
-2. Open the **Actions** tab → click **Build Cadenza Android APK** → **Run workflow**.
-3. Wait ~2 minutes, then download **Cadenza-CallRecorder-APK** and install the `.apk` on your Android phone.
-
-## Option 2: Build in Android Studio
-1. Open this folder in **Android Studio**.
-2. Wait for Gradle Sync to finish.
-3. Click **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-4. Copy `app/build/outputs/apk/debug/app-debug.apk` to your phone and install it.
-
-## Important Android Notes
-- After installing, open Cadenza and tap **Grant Phone & Mic Permissions**.
-- Because modern Android restricts direct capture of the cellular earpiece line on some models/regions, you may need speakerphone enabled for the other caller's voice depending on your phone brand (Samsung, Pixel, OnePlus, etc.).
-- Always follow your local call-recording consent laws.
+## Build Your APK (No Android Studio Needed)
+1. **Delete** the old `cadenza-android-kit` folder in your GitHub repo so there are no leftover old files.
+2. Upload this fresh `cadenza-android-kit` folder.
+3. Make sure your workflow file runs `gradle assembleDebug --no-daemon` inside the folder and uploads `app/build/outputs/apk/debug/app-debug.apk`.
+4. Open the **Actions** tab → run **Build Cadenza Android APK** → download the new APK artifact.
+5. **Important**: Uninstall the old Cadenza app from your phone before installing v2.0 (debug signing keys change per build).
+6. After installing v2.0:
+   - Grant **Phone, Mic & Notification** permissions.
+   - Turn ON **Cadenza Call Audio Helper** (if Android shows *Restricted setting*, go to Phone Settings → Apps → Cadenza → ⋮ → *Allow restricted settings* first).
+   - Keep **Auto speakerphone & 100% call volume** ON and **Other Voice Boost** on **MAX (+26 dB)**.

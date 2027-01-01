@@ -19,10 +19,12 @@ import java.util.Date
 import java.util.Locale
 
 class RecordingService : Service() {
-    private var recorder: MediaRecorder? = null
+    private var voiceBoostRecorder: VoiceBoostRecorder? = null
+    private var fallbackRecorder: MediaRecorder? = null
     private var outputFile: File? = null
     private val handler = Handler(Looper.getMainLooper())
     private var pendingRunnable: Runnable? = null
+    private val speakerReassertRunnables = mutableListOf<Runnable>()
 
     private var adjustedSpeaker = false
     private var previousSpeakerState = false
@@ -38,16 +40,16 @@ class RecordingService : Service() {
             }
             ACTION_START_DELAYED -> {
                 promoteToForeground()
-                scheduleStartAfterCallRouting(850L)
+                scheduleStartAfterCallRouting(800L)
             }
             ACTION_REFRESH_ON_ANSWER -> {
                 if (isRecording) {
-                    stopRecorderInstanceOnly()
+                    stopEnginesOnly()
                     scheduleStartAfterCallRouting(850L)
                 }
             }
             ACTION_STOP -> {
-                cancelPendingStart()
+                cancelPendingWork()
                 stopRecording()
             }
         }
@@ -86,13 +88,38 @@ class RecordingService : Service() {
         isPendingStart = false
     }
 
-    private fun enableSpeakerBoostIfRequested() {
+    private fun cancelSpeakerReasserts() {
+        speakerReassertRunnables.forEach { handler.removeCallbacks(it) }
+        speakerReassertRunnables.clear()
+    }
+
+    private fun cancelPendingWork() {
+        cancelPendingStart()
+        cancelSpeakerReasserts()
+    }
+
+    private fun isBluetoothHeadsetActive(audioManager: AudioManager): Boolean {
+        return try {
+            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            devices.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun enableSpeakerMaxVolumeOnce() {
         val prefs = getSharedPreferences(CallStateReceiver.PREFS_NAME, Context.MODE_PRIVATE)
         val autoSpeaker = prefs.getBoolean(CallStateReceiver.KEY_AUTO_SPEAKER, true)
         if (!autoSpeaker) return
 
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (isBluetoothHeadsetActive(audioManager)) return
+
             if (!adjustedSpeaker) {
                 previousVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
                 @Suppress("DEPRECATION")
@@ -115,18 +142,32 @@ class RecordingService : Service() {
                 audioManager.isSpeakerphoneOn = true
             }
 
+            // Set call speaker volume to 100% max so remote caller voice reaches the mic clearly
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-            val targetVol = (maxVol * 0.9f).toInt().coerceAtLeast(1)
-            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-            if (currentVol < targetVol) {
-                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVol, 0)
-            }
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxVol, 0)
         } catch (_: Exception) {
-            // Device policy prevented audio routing change
+        }
+    }
+
+    private fun enableSpeakerWithReasserts() {
+        cancelSpeakerReasserts()
+        enableSpeakerMaxVolumeOnce()
+
+        // Android dialers often reset speakerphone back to earpiece ~1 second after OFFHOOK.
+        // Re-assert gently twice so the remote caller stays clear and loud.
+        listOf(900L, 2000L).forEach { delay ->
+            val r = Runnable {
+                if (isRecording) {
+                    enableSpeakerMaxVolumeOnce()
+                }
+            }
+            speakerReassertRunnables.add(r)
+            handler.postDelayed(r, delay)
         }
     }
 
     private fun restoreAudioRouting() {
+        cancelSpeakerReasserts()
         if (!adjustedSpeaker) return
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -158,6 +199,13 @@ class RecordingService : Service() {
                 list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 list.add(MediaRecorder.AudioSource.MIC)
             }
+            CallStateReceiver.MODE_UNPROCESSED -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    list.add(MediaRecorder.AudioSource.UNPROCESSED)
+                }
+                list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                list.add(MediaRecorder.AudioSource.MIC)
+            }
             CallStateReceiver.MODE_VOICE_RECOGNITION -> {
                 list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 list.add(MediaRecorder.AudioSource.MIC)
@@ -167,8 +215,8 @@ class RecordingService : Service() {
                 list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             }
             else -> {
-                // VOICE_RECOGNITION & UNPROCESSED avoid aggressive echo cancellation that strips
-                // out the remote caller's voice from speakerphone on Android 10-15.
+                // VOICE_RECOGNITION & UNPROCESSED are tuned for clear far-field voice capture
+                // without aggressive near-field noise gating that buries the other caller.
                 list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     list.add(MediaRecorder.AudioSource.UNPROCESSED)
@@ -180,14 +228,22 @@ class RecordingService : Service() {
         return list
     }
 
+    private fun resolveMaxBoostGain(): Float {
+        val prefs = getSharedPreferences(CallStateReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+        return when (prefs.getString(CallStateReceiver.KEY_BOOST_LEVEL, CallStateReceiver.BOOST_MAX)) {
+            CallStateReceiver.BOOST_NORMAL -> 4.0f   // +12 dB
+            CallStateReceiver.BOOST_HIGH -> 10.0f    // +20 dB
+            else -> 20.0f                            // +26 dB (clear & loud for normal voice)
+        }
+    }
+
     private fun startRecordingNow() {
         if (isRecording) return
 
-        // Only turn on speakerphone when not using direct VOICE_CALL mode
         val prefs = getSharedPreferences(CallStateReceiver.PREFS_NAME, Context.MODE_PRIVATE)
         val mode = prefs.getString(CallStateReceiver.KEY_AUDIO_MODE, CallStateReceiver.MODE_AUTO)
         if (mode != CallStateReceiver.MODE_VOICE_CALL) {
-            enableSpeakerBoostIfRequested()
+            enableSpeakerWithReasserts()
         }
 
         val dir = File(
@@ -200,12 +256,40 @@ class RecordingService : Service() {
         outputFile = target
 
         val sources = resolveAudioSources()
+        val maxBoost = resolveMaxBoostGain()
         var started = false
+
+        // Primary engine: AudioRecord + real-time VoiceBoost DSP + AAC encoder
         for (source in sources) {
-            if (tryStartWithSource(target, source)) {
+            val boostEngine = VoiceBoostRecorder(
+                outputFile = target,
+                audioSource = source,
+                maxBoostGain = maxBoost,
+                onFatalError = {
+                    handler.post {
+                        if (isRecording) {
+                            stopEnginesOnly()
+                            scheduleStartAfterCallRouting(600L)
+                        }
+                    }
+                }
+            )
+            if (boostEngine.start()) {
+                voiceBoostRecorder = boostEngine
+                lastUsedSource = "${sourceName(source)} + Boost"
                 started = true
-                lastUsedSource = sourceName(source)
                 break
+            }
+        }
+
+        // Secondary fallback: MediaRecorder if AudioRecord/MediaCodec fails on an unusual device
+        if (!started) {
+            for (source in sources) {
+                if (tryStartFallbackMediaRecorder(target, source)) {
+                    lastUsedSource = sourceName(source)
+                    started = true
+                    break
+                }
             }
         }
 
@@ -223,6 +307,42 @@ class RecordingService : Service() {
         }
     }
 
+    private fun tryStartFallbackMediaRecorder(target: File, audioSource: Int): Boolean {
+        val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(this)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        return try {
+            candidate.setAudioSource(audioSource)
+            candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            candidate.setAudioChannels(1)
+            candidate.setAudioSamplingRate(44100)
+            candidate.setAudioEncodingBitRate(128000)
+            candidate.setOutputFile(target.absolutePath)
+            candidate.setOnErrorListener { _, _, _ ->
+                handler.post {
+                    if (isRecording) {
+                        stopEnginesOnly()
+                        scheduleStartAfterCallRouting(600L)
+                    }
+                }
+            }
+            candidate.prepare()
+            candidate.start()
+            fallbackRecorder = candidate
+            true
+        } catch (_: Exception) {
+            try {
+                candidate.release()
+            } catch (_: Exception) {
+            }
+            false
+        }
+    }
+
     private fun sourceName(source: Int): String {
         return when (source) {
             MediaRecorder.AudioSource.VOICE_CALL -> "Direct Line"
@@ -234,69 +354,13 @@ class RecordingService : Service() {
         }
     }
 
-    private fun tryStartWithSource(target: File, audioSource: Int): Boolean {
-        val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(this)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
+    private fun stopEnginesOnly() {
+        voiceBoostRecorder?.stopAndJoin()
+        voiceBoostRecorder = null
 
-        return try {
-            candidate.setAudioSource(audioSource)
-            candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            // Mono avoids phase cancellation when capturing loudspeaker voice
-            candidate.setAudioChannels(1)
-            candidate.setAudioSamplingRate(44100)
-            candidate.setAudioEncodingBitRate(128000)
-            candidate.setOutputFile(target.absolutePath)
-            candidate.setOnErrorListener { _, _, _ ->
-                handler.post {
-                    if (isRecording) {
-                        stopRecorderInstanceOnly()
-                        scheduleStartAfterCallRouting(600L)
-                    }
-                }
-            }
-            candidate.prepare()
-            candidate.start()
-            recorder = candidate
-            true
-        } catch (_: Exception) {
+        fallbackRecorder?.let { rec ->
             try {
-                candidate.release()
-            } catch (_: Exception) {
-            }
-            false
-        }
-    }
-
-    private fun stopRecorderInstanceOnly() {
-        if (!isRecording) return
-        try {
-            recorder?.stop()
-        } catch (_: Exception) {
-            val file = outputFile
-            if (file != null && file.length() < 1024L) {
-                file.delete()
-            }
-        } finally {
-            try {
-                recorder?.release()
-            } catch (_: Exception) {
-            }
-            recorder = null
-            isRecording = false
-            outputFile = null
-        }
-    }
-
-    private fun stopRecording() {
-        val hadRecording = isRecording
-        if (isRecording) {
-            try {
-                recorder?.stop()
+                rec.stop()
             } catch (_: Exception) {
                 val file = outputFile
                 if (file != null && file.length() < 1024L) {
@@ -304,18 +368,22 @@ class RecordingService : Service() {
                 }
             } finally {
                 try {
-                    recorder?.release()
+                    rec.release()
                 } catch (_: Exception) {
                 }
-                recorder = null
-                isRecording = false
-                outputFile = null
-            }
-            if (hadRecording) {
-                Toast.makeText(this, "Call recording saved in Cadenza", Toast.LENGTH_SHORT).show()
             }
         }
+        fallbackRecorder = null
+        isRecording = false
+        outputFile = null
+    }
 
+    private fun stopRecording() {
+        val hadRecording = isRecording
+        stopEnginesOnly()
+        if (hadRecording) {
+            Toast.makeText(this, "Call recording saved in Cadenza", Toast.LENGTH_SHORT).show()
+        }
         restoreAudioRouting()
         sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -323,7 +391,7 @@ class RecordingService : Service() {
     }
 
     override fun onDestroy() {
-        cancelPendingStart()
+        cancelPendingWork()
         if (isRecording) {
             stopRecording()
         } else {
