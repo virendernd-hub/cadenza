@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Cadenza</string>
+    <string name="accessibility_service_label">Cadenza Call Audio Helper</string>
+    <string name="accessibility_service_description">Keeps call recording active with clear two-way voice capture when a phone call is answered in the background. No screen text or personal data is read.</string>
+</resources>
