@@ -1,0 +1,75 @@
+name: Build Cadenza Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK 35 & Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            SDK_ROOT="/usr/local/lib/android/sdk"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Auto-detect Android project root
+        id: locate
+        run: |
+          if [ -f "settings.gradle.kts" ] && [ -f "app/build.gradle.kts" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "cadenza-android-kit/settings.gradle.kts" ] && [ -f "cadenza-android-kit/app/build.gradle.kts" ]; then
+            echo "dir=cadenza-android-kit" >> "$GITHUB_OUTPUT"
+          elif [ -f "android-kit/settings.gradle.kts" ] && [ -f "android-kit/app/build.gradle.kts" ]; then
+            echo "dir=android-kit" >> "$GITHUB_OUTPUT"
+          else
+            FOUND="$(find . -maxdepth 3 -name 'settings.gradle.kts' -print -quit | xargs -r dirname)"
+            if [ -z "$FOUND" ]; then
+              echo "ERROR: Could not find settings.gradle.kts in repository."
+              ls -la
+              exit 1
+            fi
+            echo "dir=$FOUND" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Cadenza APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cadenza-CallRecorder-APK-v2.3-Verified
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
